@@ -1,0 +1,28 @@
+{
+  "data_label": "Yahoo Finance adjusted prices",
+  "created_at_utc": "2026-12-10T22:00:50.530503+00:00",
+  "tickers": [
+    "VTI",
+    "VXUS",
+    "IEF",
+    "GLD"
+  ],
+  "price_rows": 3290,
+  "test_first_close": "2020-01-02",
+  "test_last_close": "2025-12-31",
+  "daily_return_observations": 1507,
+  "lookback": 252,
+  "rebalance": "First available trading close each month",
+  "estimation_cutoff": "Strictly before rebalance date; applies to next day's return",
+  "cost_bps_per_dollar_bought_or_sold": 0.0,
+  "initial_entry_and_final_exit_fees": "Excluded for both strategies",
+  "assumptions": "Fractional holdings; adjusted-price total-return approximation; no taxes or separate slippage",
+  "versions": {
+    "numpy": "2.4.6",
+    "pandas": "2.2.3",
+    "cvxpy": "1.6.7",
+    "clarabel": "0.11.1",
+    "matplotlib": "3.10.0",
+    "yfinance": "0.2.66"
+  }
+}
