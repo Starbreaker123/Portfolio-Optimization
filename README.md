@@ -1,139 +1,76 @@
-# Portfolio optimization: your first complete experiment
+# Portfolio Optimization: Equal Weight vs. Rolling Minimum Variance
 
-Start with **Portfolio_Optimization_Walkthrough.ipynb**. It explains the experiment
-in order and contains the full code, so it works without importing the Python file.
+I built this project to understand how portfolio optimization works and test whether using recent historical returns to choose an investment mix could reduce its future volatility.
 
-## Run it in Google Colab
+I compare two strategies using the same four ETFs: a monthly rebalanced equal-weight portfolio and a rolling, long-only global minimum-variance (GMV) portfolio. Both accounts start with $100 and run over the same 2020–2025 test period.
 
-1. Open https://colab.research.google.com/ and choose **File → Upload notebook**.
-2. Upload `Portfolio_Optimization_Walkthrough.ipynb`.
-3. Optional: upload the included `etf_prices.csv` using Colab's Files panel. This
-   reproduces the exact saved input. Without it, the notebook downloads prices.
-4. Choose **Runtime → Run all**. Read the explanation above each code section.
-5. Start with the first allocation table, then the final comparison and plots.
+The GMV strategy had approximately **37.46% lower annualized volatility**, but it also generated lower returns and experienced a slightly larger maximum drawdown.
 
-For an internet-free practice run, set `USE_DEMO = True` in the notebook. This
-uses clearly labeled invented prices. Never report those as historical ETF results.
+## Research question
 
-## Run the Python script locally
+> Can an allocation chosen using the previous 252 trading days of returns produce lower volatility in the following period than monthly equal weighting?
 
-Requires Python 3.10 or later. Open a terminal in this extracted folder:
+My hypothesis was that the rolling GMV portfolio would have lower volatility than the equal-weight portfolio. I measure volatility using the sample standard deviation of daily portfolio returns and report the annualized figure as:
 
-```bash
-python -m pip install -r requirements.txt
-python portfolio_optimization.py --csv etf_prices.csv
-```
+$$
+\sigma_{\text{annualized}} = \sigma_{\text{daily}}\sqrt{252}.
+$$
 
-The saved CSV is already adjusted for splits and dividends. To download a fresh
-copy instead, run `python portfolio_optimization.py`. To practice without a
-download, run `python portfolio_optimization.py --demo`.
+## Data
 
-To include an illustrative fee of five basis points per dollar bought or sold:
+I use daily adjusted closing prices for four ETFs:
 
-```bash
-python portfolio_optimization.py --csv etf_prices.csv --cost-bps 5 --output outputs_5bps
-```
+| ETF | Exposure |
+|---|---|
+| VTI | U.S. stocks |
+| VXUS | International stocks |
+| IEF | U.S. Treasury bonds |
+| GLD | Gold |
 
-Five basis points is 0.05%: trading $10 incurs a $0.005 fee. Selling one fund and
-buying another charges both legs. This is a sensitivity assumption, not a quoted
-brokerage fee. Both strategies exclude the initial purchase and final liquidation
-fees, and both use the same subsequent fee rule.
+The saved dataset contains **3,290 price observations per fund**, from December 3, 2012 through December 31, 2025. Prices were downloaded from Yahoo Finance using `yfinance` with `auto_adjust=True`.
 
-Run the offline correctness checks with:
+I convert adjusted prices into daily returns using `prices.pct_change()`. For example, an increase from $100 to $102 becomes a return of `0.02`, or 2%. Adjusted-price returns approximate total returns with reinvestment, so dividends are not added separately.
 
-```bash
-python -m unittest -v test_portfolio_optimization.py
-```
+Although the stored dataset starts in 2012, each GMV decision uses only the most recent **252 earlier daily returns**. The 2020–2025 backtest contains **1,507 measured portfolio returns**.
 
-## What are we testing?
+## Method
 
-Your hypothesis is that a portfolio chosen using the recent past can fluctuate
-less in the following period than a portfolio reset to 25% in each of VTI, VXUS,
-IEF, and GLD. We measure these fluctuations with the standard deviation of daily
-returns. The computer is choosing four percentages, called **weights**.
+### Equal-weight baseline
 
-For example, `[0.20, 0.10, 0.65, 0.05]` would mean investing $20, $10, $65,
-and $5 from a $100 account. These numbers are illustrative, not calculated results.
+At each monthly rebalance, I reset the portfolio to 25% in each fund. Between rebalances, the holdings remain invested, and their weights drift as the funds change in value.
 
-The equal-weight strategy sets all four weights to 0.25 at each monthly
-rebalance. GMV chooses weights that minimize the portfolio's estimated variance
-using the previous 252 daily returns. This is an optimization problem: there is
-no neural network or prediction of tomorrow's price.
+### Rolling minimum-variance portfolio
 
-## Why do we need returns instead of prices?
+At each monthly decision, I estimate a covariance matrix from the previous 252 daily returns. This captures both the individual funds' fluctuations and how they move together.
 
-If a fund rises from $100 to $102, its return is `102 / 100 - 1 = 0.02`, or 2%.
-If another fund rises from $200 to $204, it also earns 2%. Returns make funds
-comparable even when their share prices differ. `prices.pct_change()` performs
-this calculation down each column. A return of 0.02 is 2%, not 0.02%.
+I then use CVXPY to solve:
 
-Adjusted closes incorporate splits and distributions; their percentage changes
-approximate total returns with reinvestment. Do not add dividends again.
+$$
+\begin{aligned}
+\underset{w}{\text{minimize}} \quad & w^\top\Sigma w \\
+\text{subject to} \quad & w_i \geq 0, \\
+& \sum_{i=1}^{4} w_i = 1.
+\end{aligned}
+$$
 
-## Why a covariance matrix?
+Here, $w$ contains the portfolio weights and $\Sigma$ is the estimated covariance matrix. The constraints require nonnegative allocations that invest the full account without borrowing. The objective minimizes estimated variance; it does not include a return target.
 
-Looking only at each fund's volatility misses how they move together. Imagine
-two invented funds: on one day A gains 2% and B loses 2%; on another day A loses
-2% and B gains 2%. A portfolio initially split equally has offsetting movements
-on each individual day when evaluated at those equal weights. The idea is that
-combining investments can reduce fluctuations when their movements differ.
+### Backtest timing
 
-Our 4 × 4 covariance matrix summarizes this information. Its diagonal entries
-are the individual funds' variances. Its other entries describe whether pairs
-tend to move together or in opposite directions. Correlation is a standardized
-version of covariance; their numerical values are different.
+Both accounts begin at the January 2, 2020 close, with their first measured return on January 3. The initial GMV allocation uses 252 returns from January 2 through December 31, 2019.
 
-For two assets, portfolio variance is:
+For subsequent months, I rebalance at the first available trading close:
 
-`wA² × variance(A) + wB² × variance(B) + 2 × wA × wB × covariance(A, B)`.
+1. Apply that day's returns to the existing holdings.
+2. Calculate the target allocation using only returns dated before the trading date.
+3. Rebalance at the close and deduct trading fees if enabled.
+4. Apply the new holdings to returns starting the next trading day.
 
-For four assets, the compact form is `w.T @ covariance @ w`. A useful equivalent
-interpretation is the sample variance of `window @ w`: hypothetical daily
-portfolio returns at fixed weights in that historical estimation window.
+This timing keeps future returns out of the allocation decision. The output records each estimation window's dates so the timing can be checked.
 
-CVXPY finds weights minimizing that quantity, subject to two rules:
+## Results
 
-- Every weight is at least zero: no short positions.
-- The weights add up to one: invest the full account without borrowing.
-
-Minimizing variance also minimizes its square root, standard deviation.
-
-## Exact timing: how we avoid using future information
-
-The account starts at the first available January 2020 closing price. With this
-dataset, that is January 2. It starts at $100, and its first measured return is
-January 3. This matches the timing in your baseline screenshot.
-
-For the first GMV allocation, we estimate covariance using 252 returns from
-January 2 through December 31, 2019. We trade at the January 2, 2020 close and
-the new holdings earn subsequent returns.
-
-For every later month, we rebalance at its first available trading close:
-
-1. The old holdings experience that day's price movement.
-2. Compute the new target using only returns dated before that trading date.
-3. Rebalance at the close, deducting fees if enabled.
-4. The new holdings earn the next trading day's return.
-
-The one-day separation between the last observation used for estimation and
-the execution close is intentional. The code records every estimation window's
-start and end dates so you can inspect this rule.
-
-Between rebalances, holdings move with their individual funds. For instance,
-$25 in a fund becomes $27.50 after a 10% gain. Its portfolio percentage can
-therefore drift above 25%. Resetting weights to 25% every day would describe a
-different strategy. Our code trades monthly.
-
-The data begin in December 2012, as proposed, but each decision uses just the
-latest 252 return observations. The actual price matrix is **3,290 × 4**, not
-4,748 × 4: daily market data omit weekends and holidays. There are **1,507**
-measured portfolio returns in this 2020–2025 backtest. A window of 252 returns
-requires 253 price observations.
-
-## Historical results from the included data
-
-These are the executed zero-fee results, starting with $100 on January 2, 2020
-and ending December 31, 2025. Annualization uses `daily_std × sqrt(252)`.
+The following results use the included price snapshot and zero trading fees, from January 2, 2020 through December 31, 2025.
 
 | Metric | Equal weight | Rolling GMV |
 |---|---:|---:|
@@ -143,73 +80,93 @@ and ending December 31, 2025. Annualization uses `daily_std × sqrt(252)`.
 | Maximum drawdown | -20.44% | -21.51% |
 | Ending value of $100 | $183.34 | $113.50 |
 
-GMV's measured volatility is approximately **37.46% lower** relative to the
-equal-weight strategy. Its first allocation is approximately 16.97% VTI,
-8.86% VXUS, 74.16% IEF, and 0.00% GLD. Across monthly decisions, its average
-target weight in IEF is about 78.86%; this is an average of targets, not a
-time-weighted exposure measure. An optimizer focused on small fluctuations
-can produce a concentrated portfolio.
+![Portfolio growth, drawdowns, and monthly GMV target allocations](historical_outputs/comparison.png)
 
-The volatility result supports your hypothesis for this sample. It does not
-establish statistical significance or guarantee performance in a new period.
-GMV also produced much lower growth and a slightly larger maximum drawdown.
+The results support my volatility hypothesis for this sample. However, the lower volatility came with substantially lower growth and did not produce a smaller maximum drawdown. A portfolio can experience small daily fluctuations while declining gradually over a long period.
 
-These are different measurements:
+The GMV portfolio also allocated heavily to IEF: its average monthly target weight was approximately **78.86%**. This is an average of target weights, rather than a time-weighted exposure measure. An IEF-only benchmark would help assess how much of the volatility reduction came from the large bond allocation.
 
-- **Volatility:** how spread out the daily gains and losses are.
-- **Total return:** the overall gain from the beginning to the end.
-- **CAGR:** the constant annual growth rate that would give the same ending value.
-- **Maximum drawdown:** the largest percentage decline from any previous peak.
+The result was not uniform across years. GMV was slightly more volatile in 2023, even though it had lower volatility over the full test period. The year-by-year comparison is available in `historical_outputs/annual_comparison.csv`.
 
-A portfolio can decline gradually for a long time, giving it relatively small
-daily fluctuations and still a large drawdown. Also inspect the year-by-year
-table: GMV was slightly more volatile in 2023, even though its full-period
-volatility was lower.
+## Run the project
 
-A suitable finding to write is: "In this 2020–2025 backtest, the rolling
-long-only minimum-variance strategy reduced annualized daily-return volatility
-from 11.39% to 7.12%, but generated lower total return and a slightly larger
-maximum drawdown than monthly equal weighting."
+### Python script
 
-## What each file contains
+Use Python 3.10 or later. From the repository's root directory:
 
-| File | Purpose |
+```bash
+python -m pip install -r requirements.txt
+python portfolio_optimization.py --csv etf_prices.csv
+```
+
+Use the included CSV to reproduce the saved experiment. To download prices again:
+
+```bash
+python portfolio_optimization.py
+```
+
+Fresh downloads can differ slightly if the provider revises historical prices. The script saves comparison tables, monthly weights, daily account values, a figure, and run metadata. The default output directory is `outputs/`.
+
+### Google Colab
+
+1. Open [Google Colab](https://colab.research.google.com/) and upload `Portfolio_Optimization_Walkthrough.ipynb`.
+2. Upload `etf_prices.csv` through the Files panel to use the saved dataset. Without it, the notebook downloads prices.
+3. Select **Runtime → Run all**.
+
+The notebook is self-contained and includes explanations of the calculations and backtest. It does not require importing the Python script.
+
+### Simulated-data demo
+
+To try the workflow without downloading market data:
+
+```bash
+python portfolio_optimization.py --demo
+```
+
+In the notebook, set `USE_DEMO = True`. This mode uses invented prices and labels its outputs as simulated data. It is separate from the historical results reported above.
+
+### Trading-cost sensitivity
+
+I also included an optional fee assumption of five basis points, or 0.05%, per dollar bought or sold:
+
+```bash
+python portfolio_optimization.py --csv etf_prices.csv --cost-bps 5 --output outputs_5bps
+```
+
+Both purchases and sales incur this illustrative fee, and costs are paid from the portfolio. Initial purchase and final liquidation fees are excluded for both strategies. The optimizer's objective remains minimum variance; it does not include a trading-cost penalty.
+
+## Validation
+
+Run the offline checks with:
+
+```bash
+python -m unittest -v test_portfolio_optimization.py
+```
+
+The tests cover a known analytical minimum-variance solution, valid portfolio weights, the use of earlier observations, monthly weight drift, portfolio compounding, transaction-cost accounting, and invalid inputs. They also check that changing current or future prices cannot affect an allocation chosen using earlier returns.
+
+## Repository contents
+
+| File or directory | Purpose |
 |---|---|
-| `Portfolio_Optimization_Walkthrough.ipynb` | Self-contained lesson and executable code, with historical outputs |
-| `portfolio_optimization.py` | The same reusable functions plus a terminal interface |
-| `test_portfolio_optimization.py` | Offline tests of optimization, accounting, and timing |
-| `etf_prices.csv` | Exact adjusted-price input used for the included historical results |
-| `requirements.txt` | Dependencies for running the script |
-| `historical_outputs/summary.csv` | Full-period comparison; percentages stored as decimal fractions |
-| `historical_outputs/annual_comparison.csv` | Volatility and returns separately for each year |
-| `historical_outputs/gmv_weights.csv` | Monthly targets and estimation-window dates |
-| `historical_outputs/gmv_history.csv` | Daily values, returns, fees, and rebalancing flags |
-| `historical_outputs/first_allocation.csv` | The first four optimized weights |
-| `historical_outputs/first_covariance_matrix.csv` | Covariance matrix used for the first allocation |
-| `historical_outputs/comparison.png` | Portfolio growth, drawdown, and target allocations |
-| `historical_outputs/run_metadata.json` | Dates, assumptions, and installed dependency versions |
+| `Portfolio_Optimization_Walkthrough.ipynb` | Self-contained notebook with explanations, executable code, and saved outputs |
+| `portfolio_optimization.py` | Data loading, optimization, backtesting, reporting, and command-line interface |
+| `test_portfolio_optimization.py` | Offline correctness checks |
+| `requirements.txt` | Python dependencies |
+| `etf_prices.csv` | Adjusted-price snapshot used for the historical results |
+| `historical_outputs/` | Saved results, allocations, estimation windows, covariance matrix, figure, and run metadata |
 
-The tests check an independent analytic optimum, ensure today's/future price
-changes cannot affect today's target, verify weights drift between monthly
-trades, check compounded portfolio values and fee accounting, and reject bad
-inputs. Numerical optimizer errors cause a visible failure rather than a quiet
-change of strategy.
+## Limitations and next steps
 
-This first experiment assumes fractional holdings, adjusted-price reinvestment,
-and no taxes or separate execution slippage. Five-basis-point costs are provided
-as an additional sensitivity check. The main comparison keeps the original
-252-day window and four-fund universe fixed.
+This experiment uses four selected ETFs and one historical test period. The results are descriptive; I have not performed a formal statistical significance test or established that the strategy will perform similarly in a new period.
 
-## Primary documentation
+The simulation assumes fractional holdings and reinvestment represented by adjusted prices. The main results exclude trading fees, taxes, and separate execution slippage. The optional fee run provides one cost sensitivity check.
 
-- Portfolio variance and long-only constraints:
-  https://www.cvxgrp.org/cvx_short_course/docs/applications/notebooks/portfolio_optimization.html
-- CVXPY quadratic programs:
-  https://www.cvxpy.org/examples/basic/quadratic_program.html
-- yfinance download parameters, including exclusive end date:
-  https://ranaroussi.github.io/yfinance/reference/api/yfinance.download.html
-- Adjusted prices and dividends:
-  https://ranaroussi.github.io/yfinance/advanced/price_adjustment.html
+My next steps are to add an IEF-only benchmark, examine sensitivity to the estimation-window length, and evaluate the strategy on a separate period without choosing settings based on that period's results.
 
-Fresh downloads can differ slightly if the provider revises historical data.
-Use the included CSV to reproduce this exact run.
+## References
+
+- [Portfolio variance and long-only constraints — CVX Short Course](https://www.cvxgrp.org/cvx_short_course/docs/applications/notebooks/portfolio_optimization.html)
+- [Quadratic programs — CVXPY](https://www.cvxpy.org/examples/basic/quadratic_program.html)
+- [Download parameters — yfinance](https://ranaroussi.github.io/yfinance/reference/api/yfinance.download.html)
+- [Price adjustments — yfinance](https://ranaroussi.github.io/yfinance/advanced/price_adjustment.html)
